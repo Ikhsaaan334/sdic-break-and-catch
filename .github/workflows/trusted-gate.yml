@@ -1,0 +1,99 @@
+# The gate that a pull request cannot rewrite. pipeline.yml runs a pull request with the pull
+# request's own files, so a pull request that weakens a security script would turn its own check
+# green. This workflow runs the scripts of main instead, against the commits of the pull request.
+#
+# pull_request_target runs this file from the base branch, without secrets. The pull request is
+# treated as data: its commits are fetched and read, never checked out, built or run.
+#
+# The verdict goes out twice: as the check of this job, and as a commit status of the same name.
+# A pull request can add its own workflow with a job that is also called "trusted-gate" and that
+# always passes, and that green look-alike satisfies the required check. A fork cannot add a commit
+# status, because its token is read-only, and GitHub wants the check and the status of a required
+# name both to pass.
+name: Trusted gate
+
+on:
+  # zizmor: ignore[dangerous-triggers] — the point of this workflow: it must run the files of main, not
+  # of the pull request. Hardened as the audit advises: no secrets, a token that can read and only
+  # write commit statuses, the base branch is checked out, and the pull request is only fetched and
+  # read.
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled] # adding or removing a label decides too
+
+permissions: {} # nothing by default; the one job below asks for exactly what it needs
+
+# A newer push, or a label that was added or removed, replaces the older run of the same pull request.
+concurrency:
+  group: trusted-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  trusted-gate:
+    name: trusted-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # read main and the commits of the pull request
+      statuses: write # report the verdict as a commit status, which a pull request cannot forge
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }} # the target branch, never the pull request
+          fetch-depth: 0 # full history, to find where the pull request branches off
+          persist-credentials: false # nothing pushes back to git, so the token must not stay in .git/config
+
+      - name: Prove the gate scripts of main still work (self-test)
+        run: bash security/test-gates.sh
+
+      - name: Fetch the commits of the pull request, without checking them out
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          fetched="$(git rev-parse FETCH_HEAD)"
+          if [ "$fetched" != "$PR_HEAD" ]; then
+            echo "::error::the pull request got a new push while this run started; that push starts its own run"
+            exit 1
+          fi
+
+      - name: Scan the commits of the pull request with the scripts of main
+        id: gate
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          GATE_CHANGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'gate-change') }}
+        run: |
+          base="$(git rev-parse HEAD)"
+          merge_base="$(git merge-base "$base" "$PR_HEAD")"
+          status=0
+          bash security/scan-secrets.sh --range "$merge_base" "$PR_HEAD" || status=1
+          bash security/check-gate-integrity.sh "$base" "$PR_HEAD" || status=1
+          exit "$status"
+
+      - name: Report the verdict as a commit status too
+        # Runs after a refused pull request and after a cancelled run, so that the status is never
+        # missing: a run that timed out reports "failure". When a newer run of the same pull request
+        # replaced this one, that newer run reports after it.
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PASSED: ${{ steps.gate.outcome == 'success' }} # that step only runs when the steps before it passed
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$PASSED" = "true" ]; then
+            state=success
+            description="the scripts of main accepted this pull request"
+          else
+            state=failure
+            description="the scripts of main refused this pull request, or the gate could not run"
+          fi
+          curl --fail --silent --show-error --max-time 30 --request POST \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/statuses/$PR_HEAD" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            --data "{\"state\":\"$state\",\"context\":\"trusted-gate\",\"description\":\"$description\",\"target_url\":\"$RUN_URL\"}"

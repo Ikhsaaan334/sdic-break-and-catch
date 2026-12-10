@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Self-test for the security scripts. The pipeline runs it before every scan, so a pull request that
-# switches a rule off turns the check red instead of green.
-# It proves two things: every rule of the secret scanner still fires, and the scanner leaves legitimate
-# files alone. The fake values are generated at run time inside a temporary repository, so nothing that
-# looks like a secret is ever stored in this repository.
+# Self-test for the security scripts. The pipeline runs it before every scan, and the trusted gate
+# runs it on main before it looks at a pull request, so a change that breaks a script turns the
+# check red instead of green.
+# It proves three things: every rule of the secret scanner still fires, the scanner leaves legitimate
+# files alone, and the gate integrity check refuses exactly the pull requests it should refuse.
+# The fake values are generated at run time inside temporary repositories, so nothing that looks
+# like a secret is ever stored in this repository.
 #
 #   bash security/test-gates.sh
 set -uo pipefail
 
 SCANNER="$(cd "$(dirname "$0")" && pwd)/scan-secrets.sh"
+GATE="$(cd "$(dirname "$0")" && pwd)/check-gate-integrity.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -158,6 +161,148 @@ head="$(git -C "$REPO" rev-parse HEAD)"
 git -C "$REPO" checkout -q "$base"
 run 1 "a key file copied from an existing blob is found by its new name" --range "$base" "$head"
 found "Key or credential file"
+
+echo "== A pull request that touches the files that define the gates"
+new_repo "$WORK/gate"
+put scripts/deploy.sh "docker run production"
+put test/app.test.js "const app = createApp({ adminToken: TOKEN });"
+put package.json '{ "name": "blog-api", "version": "1.0.0" }'
+put .gitignore "node_modules"
+git -C "$REPO" add -A
+# The executable bit in the index, and in the working tree too: Linux compares the two, and a file
+# that differs between them looks changed and blocks the next checkout.
+git -C "$REPO" update-index --chmod=+x scripts/deploy.sh
+chmod +x "$REPO/scripts/deploy.sh"
+git -C "$REPO" commit -qm "gate files"
+base="$(git -C "$REPO" rev-parse HEAD)"
+# What GitHub reports about every ordinary pull request: another author, no label.
+export PR_AUTHOR=someone-else GATE_CHANGE_LABEL=false
+GATE_ENV=() # extra settings for the environment of a run, as arguments of env
+
+# run_gate <expected exit code> <name> <base commit> <head commit>: the same as run, for the gate check
+run_gate() {
+  local expected="$1" name="$2" status=0
+  shift 2
+  cases=$((cases + 1))
+  run_ok=1
+  (cd "$REPO" && env "${GATE_ENV[@]}" bash "$GATE" "$@") >"$WORK/gate-out" 2>&1 || status=$?
+  if [ "$status" = "$expected" ]; then
+    pass "$name"
+  else
+    fail "$name" "exit $status, expected $expected"
+    cat "$WORK/gate-out"
+    run_ok=0
+  fi
+}
+gate_found() { # <path>: the last gate run reported this path
+  local line hit=0
+  cases=$((cases + 1))
+  while IFS= read -r line; do
+    [[ "$line" == "FAIL  $1 "* ]] && hit=1
+  done <"$WORK/gate-out"
+  if [ "$hit" = 1 ]; then pass "reported: $1"; else fail "reported: $1" "missing from the gate output"; cat "$WORK/gate-out"; fi
+}
+: >"$WORK/branch-errors"
+# branch <name>: a new pull request, opened from the base. A checkout that fails is remembered and
+# reported at the end: a case that ran on the wrong branch would otherwise pass unnoticed.
+branch() { git -C "$REPO" checkout -q -b "$1" "$base" 2>>"$WORK/branch-errors"; }
+head_of() { git -C "$REPO" rev-parse HEAD; }
+
+branch app-only
+put src/feature.js "module.exports = 2;"
+commit "a change to the application only"
+run_gate 0 "a pull request that only changes the application passes" "$base" "$(head_of)"
+run_gate 0 "a pull request without any change passes" "$base" "$base"
+
+branch weaken-scanner
+put security/scan-secrets.sh $'#!/usr/bin/env bash\necho "PASS  no secrets found"'
+commit "weaken the scanner"
+weakened="$(head_of)"
+run_gate 1 "a weakened secret scanner is refused" "$base" "$weakened"
+gate_found security/scan-secrets.sh
+GATE_CHANGE_LABEL=true run_gate 0 "the same change passes once the pull request carries gate-change" "$base" "$weakened"
+GATE_CHANGE_LABEL=True run_gate 1 "only the exact word true counts as the label" "$base" "$weakened"
+GATE_ENV=(-u GATE_CHANGE_LABEL -u PR_AUTHOR)
+run_gate 1 "without the facts from GitHub, a changed gate file is refused" "$base" "$weakened"
+
+branch edit-workflow
+put .github/workflows/ci.yml "jobs: {}"
+commit "edit the workflow"
+run_gate 1 "an edited workflow is refused" "$base" "$(head_of)"
+gate_found .github/workflows/ci.yml
+
+branch new-workflow
+put .github/workflows/extra.yml "on: push"
+commit "add a workflow"
+run_gate 1 "an added workflow is refused" "$base" "$(head_of)"
+gate_found .github/workflows/extra.yml
+
+branch drop-deploy
+rm "$REPO/scripts/deploy.sh"
+commit "remove the deploy script"
+run_gate 1 "a deleted deploy script is refused" "$base" "$(head_of)"
+gate_found scripts/deploy.sh
+
+branch drop-bit
+git -C "$REPO" update-index --chmod=-x scripts/deploy.sh
+git -C "$REPO" commit -qm "drop the executable bit"
+chmod -x "$REPO/scripts/deploy.sh" # keep the working tree in step with the commit, as on a real clone
+run_gate 1 "a gate file that only lost its executable bit is refused" "$base" "$(head_of)"
+gate_found scripts/deploy.sh
+
+branch move-test
+git -C "$REPO" mv test/app.test.js src/moved.test.js
+commit "move a test out of test/"
+run_gate 1 "a test moved out of test/ is refused" "$base" "$(head_of)"
+gate_found test/app.test.js
+
+branch odd-name
+put "scripts/with space.sh" "echo hi"
+commit "a new script with a space in its name"
+run_gate 1 "a gate file with a space in its name is refused" "$base" "$(head_of)"
+gate_found "scripts/with space.sh"
+
+branch lockfile
+put package-lock.json '{ "packages": {} }'
+commit "bump a dependency"
+locked="$(head_of)"
+run_gate 1 "a changed lock file is refused for anyone else" "$base" "$locked"
+gate_found package-lock.json
+GATE_ENV=(PR_AUTHOR="dependabot[bot]")
+run_gate 0 "a changed lock file passes for Dependabot" "$base" "$locked"
+
+branch look-alikes
+put docs/.github/notes.md "notes"
+put src/scripts/deploy.sh "echo hi"
+put Dockerfile.dev "FROM scratch"
+put package-lock.json.bak "{}"
+put test.md "not the test directory"
+commit "files that only look like gate files"
+run_gate 0 "files that only look like gate files are free to change" "$base" "$(head_of)"
+cases=$((cases + 1))
+if [ -s "$WORK/branch-errors" ]; then
+  fail "every pull request starts from the base" "git could not switch branches"
+  cat "$WORK/branch-errors"
+else
+  pass "every pull request starts from the base"
+fi
+
+# The target branch moves on after the pull request was opened.
+branch stale-pr
+put src/stale.js "module.exports = 3;"
+commit "a change made on an old base"
+stale="$(head_of)"
+git -C "$REPO" checkout -q main 2>>"$WORK/branch-errors"
+put security/scan-secrets.sh $'#!/usr/bin/env bash\necho "PASS  no secrets found"'
+commit "main changes the scanner"
+run_gate 0 "a pull request that is behind main is judged by its own changes" "$(head_of)" "$stale"
+
+git -C "$REPO" checkout -q --orphan other-root
+git -C "$REPO" commit -qm "a history of its own"
+run_gate 1 "a head with no common ancestor is refused" "$base" "$(head_of)"
+
+run_gate 1 "an unknown head commit is refused" "$base" 0000000000000000000000000000000000000000
+run_gate 1 "an unknown base commit is refused" 0000000000000000000000000000000000000000 "$base"
 
 echo
 if [ "$failures" -gt 0 ]; then
