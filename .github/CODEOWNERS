@@ -1,7 +1,13 @@
-# Code owners must approve any pull request that touches these paths
-# (turn on "Require review from Code Owners" in your branch ruleset).
-# Replace the examples with the GitHub usernames of your group, then remove the leading "# ".
+# The code owner is asked for a review on every pull request that touches these files. As soon as a
+# second member of the group has a GitHub account and is added as a collaborator, switch on
+# "Require review from Code Owners" in the branch ruleset. With one account it cannot be switched on:
+# GitHub does not count the approval of the author of a pull request.
 #
-# /.github/   @coordinator-username @security-scanner-username
-# /security/  @coordinator-username @security-scanner-username
-# /scripts/   @coordinator-username @test-engineer-username
+# The paths are the ones that security/check-gate-integrity.sh protects.
+/.github/          @Ikhsaaan334
+/security/         @Ikhsaaan334
+/scripts/          @Ikhsaaan334
+/test/             @Ikhsaaan334
+/Dockerfile        @Ikhsaaan334
+/package.json      @Ikhsaaan334
+/package-lock.json @Ikhsaaan334
