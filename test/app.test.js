@@ -3,6 +3,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const http = require('node:http');
 const { createApp } = require('../src/app');
 
 // A fresh random token per run: tests never need a real credential.
@@ -53,6 +54,35 @@ test('POST /posts with the token creates a post that can be read back', async ()
   assert.equal(read.status, 200);
   assert.deepEqual(await read.json(), created);
 });
+
+test(
+  'POST /posts with a body far over the size limit is refused, and the server keeps working',
+  { timeout: 15000 },
+  async () => {
+    // 5 MB to a 100 KB limit, with the right token: the limit is what has to refuse it. The client
+    // goes on writing after the answer, like an attacker would, so it sees the 400 or, if the
+    // connection is dropped first, only that.
+    const outcome = await new Promise((resolve) => {
+      const req = http.request(
+        `${baseUrl}/posts`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode));
+          res.on('close', () => resolve('connection dropped'));
+          res.on('error', () => resolve('connection dropped'));
+        },
+      );
+      req.on('error', () => resolve('connection dropped'));
+      req.end(`{"title":"${'x'.repeat(5 * 1024 * 1024)}"}`);
+    });
+    assert.ok(outcome === 400 || outcome === 'connection dropped', `unexpected outcome: ${outcome}`);
+    assert.equal((await fetch(`${baseUrl}/posts`)).status, 200);
+  },
+);
 
 test('POST /posts without a title is rejected', async () => {
   const res = await createPost({ content: 'Missing title' }, `Bearer ${TOKEN}`);

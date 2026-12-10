@@ -27,7 +27,11 @@ fi
 
 echo "== 2/3 Starting the verified image (simulated production)"
 docker rm -f production >/dev/null 2>&1 || true
-docker run -d --name production -p 8080:3000 -e ADMIN_TOKEN="$ADMIN_TOKEN" "$IMAGE_REF"
+# Least privilege at run time, the same settings as the integration test in pipeline.yml: a read-only
+# root file system, no Linux capabilities, no way to gain privileges, and a cap on processes and memory.
+docker run -d --name production -p 8080:3000 \
+  --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit 100 --memory 256m \
+  -e ADMIN_TOKEN="$ADMIN_TOKEN" "$IMAGE_REF"
 
 echo "== 3/3 Smoke test"
 for _ in $(seq 1 30); do

@@ -107,7 +107,10 @@ jobs:
         run: |
           # A throwaway token for this run only: tests never need the production secret.
           TEST_TOKEN="$(openssl rand -hex 16)"
-          docker run -d --name blog-api-test -p 3000:3000 -e ADMIN_TOKEN="$TEST_TOKEN" blog-api:ci
+          # The same least-privilege settings as the production deploy, so this is the hardened runtime.
+          docker run -d --name blog-api-test -p 3000:3000 \
+            --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit 100 --memory 256m \
+            -e ADMIN_TOKEN="$TEST_TOKEN" blog-api:ci
           bash scripts/integration-test.sh http://localhost:3000 "$TEST_TOKEN" || { docker logs blog-api-test; exit 1; }
 
       # Only on main: publish and attest the exact image that passed every gate above.

@@ -10,13 +10,23 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-function readJson(req) {
+function readJson(req, res) {
   return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', (chunk) => {
+    const onChunk = (chunk) => {
+      if (data.length + chunk.length > MAX_BODY_BYTES) {
+        // Over the limit: drop what was collected and stop keeping the rest. Whatever the client
+        // still sends is thrown away, and the connection is closed once the 400 is out.
+        data = '';
+        req.removeListener('data', onChunk);
+        req.resume();
+        res.setHeader('Connection', 'close');
+        reject(new Error('body too large'));
+        return;
+      }
       data += chunk;
-      if (data.length > MAX_BODY_BYTES) reject(new Error('body too large'));
-    });
+    };
+    req.on('data', onChunk);
     req.on('end', () => {
       try {
         resolve(data ? JSON.parse(data) : {});
@@ -66,7 +76,7 @@ function createApp({ adminToken }) {
       }
       let body;
       try {
-        body = await readJson(req);
+        body = await readJson(req, res);
       } catch {
         return send(res, 400, { error: 'invalid JSON body' });
       }

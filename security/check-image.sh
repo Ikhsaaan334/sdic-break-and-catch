@@ -7,6 +7,7 @@
 #   1. a FROM line uses no tag or the "latest" tag (the build is not reproducible),
 #   2. the image runs as root,
 #   3. the operating system inside the image is past its end of life (no more security fixes),
+#      or the image does not tell which operating system it uses,
 #   4. the Node.js runtime inside the image is past its end of life.
 # End-of-life dates live in security/eol-data.txt.
 set -uo pipefail
@@ -72,10 +73,13 @@ esac
 
 echo "== 3. Operating system inside the image"
 cid="$(docker create "$IMAGE")"
+# /etc/os-release is usually a symlink to /usr/lib/os-release. Some Docker versions cannot copy
+# through that link, so the real file is read as well before the image is given up on.
 os_release="$(docker cp -L "$cid:/etc/os-release" - 2>/dev/null | tar -xO 2>/dev/null)"
+[ -n "$os_release" ] || os_release="$(docker cp -L "$cid:/usr/lib/os-release" - 2>/dev/null | tar -xO 2>/dev/null)"
 docker rm "$cid" >/dev/null
 if [ -z "$os_release" ]; then
-  warn "no /etc/os-release in the image, cannot tell which OS it uses"
+  fail "no /etc/os-release or /usr/lib/os-release in the image, cannot tell whether its operating system is still supported"
 else
   os_id="$(sed -n 's/^ID=//p' <<<"$os_release" | tr -d '"')"
   os_version="$(sed -n 's/^VERSION_ID=//p' <<<"$os_release" | tr -d '"')"
