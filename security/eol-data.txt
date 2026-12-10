@@ -1,0 +1,39 @@
+# End-of-life dates used by security/check-image.sh
+# Format: <kind> <version> <date the last security fix ships, YYYY-MM-DD>
+# Kind is "node" or the ID= value of /etc/os-release (debian, alpine, ubuntu).
+# Source: https://endoflife.date, checked 2026-12-10 (debian dates include Debian LTS).
+# Add a line when a new version ships; an unknown version only gives a warning.
+
+node 14 2023-04-30
+node 16 2023-09-11
+node 17 2022-06-01
+node 18 2025-04-30
+node 19 2023-06-01
+node 20 2026-04-30
+node 21 2024-06-01
+node 22 2027-04-30
+node 23 2025-06-01
+node 24 2028-04-30
+node 25 2026-06-01
+node 26 2029-04-30
+
+debian 9 2022-07-01
+debian 10 2024-06-30
+debian 11 2026-08-31
+debian 12 2028-06-30
+debian 13 2030-06-30
+
+alpine 3.17 2024-11-22
+alpine 3.18 2025-05-09
+alpine 3.19 2025-11-01
+alpine 3.20 2026-04-01
+alpine 3.21 2026-11-01
+alpine 3.22 2027-05-01
+alpine 3.23 2027-11-01
+alpine 3.24 2028-06-01
+alpine 3.25 2028-11-01
+
+ubuntu 20.04 2025-05-31
+ubuntu 22.04 2027-06-01
+ubuntu 24.04 2029-05-31
+ubuntu 26.04 2031-05-29

@@ -1,0 +1,148 @@
+# Secure CI/CD pipeline, built only from GitHub-owned pieces:
+# GitHub Actions, official actions/* actions, GitHub Container Registry, GitHub Secrets,
+# the GitHub Advisory Database (npm audit) and GitHub artifact attestations.
+#
+#   pull request to main: secret-scan, unit-test, dependency-audit -> build-scan-test
+#   push to main:         the same gates -> push + attest the tested image -> deploy-production
+name: Secure CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Least privilege: every job gets read-only access unless it asks for more.
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "24"
+
+jobs:
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history, so commits of a pull request can be scanned too
+
+      - name: Scan tracked files for hardcoded secrets
+        if: github.event_name != 'pull_request'
+        run: bash security/scan-secrets.sh
+
+      - name: Scan tracked files and every commit of this pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash security/scan-secrets.sh --history "$BASE_SHA"
+
+  unit-test:
+    name: unit-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci
+      - run: npm test
+
+  dependency-audit:
+    name: dependency-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Fail on HIGH or CRITICAL advisories (GitHub Advisory Database)
+        run: npm audit --audit-level=high
+
+  build-scan-test:
+    name: build-scan-test
+    needs: [secret-scan, unit-test, dependency-audit]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write     # push the image to ghcr.io
+      id-token: write     # get a Sigstore certificate to sign the attestation
+      attestations: write # store the attestation
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build -t blog-api:ci .
+
+      - name: Scan image (tags, non-root user, OS and Node.js end of life)
+        run: bash security/check-image.sh blog-api:ci Dockerfile
+
+      - name: Integration test against the running container
+        run: |
+          # A throwaway token for this run only: tests never need the production secret.
+          TEST_TOKEN="$(openssl rand -hex 16)"
+          docker run -d --name blog-api-test -p 3000:3000 -e ADMIN_TOKEN="$TEST_TOKEN" blog-api:ci
+          bash scripts/integration-test.sh http://localhost:3000 "$TEST_TOKEN" || { docker logs blog-api-test; exit 1; }
+
+      # Only on main: publish and attest the exact image that passed every gate above.
+      - name: Push image to GitHub Container Registry
+        id: push
+        if: github.event_name == 'push'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          IMAGE="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          TAG="$IMAGE:sha-${GITHUB_SHA::7}"
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker tag blog-api:ci "$TAG"
+          # The very first push to a new ghcr.io package is sometimes denied while GitHub creates
+          # the package; a retry a few seconds later succeeds.
+          for attempt in 1 2 3; do
+            docker push "$TAG" && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "Push attempt $attempt failed, retrying in 15 seconds"
+            sleep 15
+          done
+          REPO_DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "$TAG")"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "digest=${REPO_DIGEST#*@}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the image (signed build provenance)
+        if: github.event_name == 'push'
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ steps.push.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false # storage records exist only for organization-owned repositories
+
+  deploy-production:
+    name: deploy-production
+    if: github.event_name == 'push'
+    needs: build-scan-test
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Log in to GitHub Container Registry
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      - name: Verify attestation, then deploy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          IMAGE_REF: ${{ needs.build-scan-test.outputs.image }}@${{ needs.build-scan-test.outputs.digest }}
+        run: bash scripts/deploy.sh "$IMAGE_REF"
