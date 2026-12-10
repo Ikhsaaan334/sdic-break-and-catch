@@ -13,16 +13,24 @@ on:
 
 permissions:
   contents: read
-  packages: read
-  attestations: read
+  packages: read     # pull the image from ghcr.io
+  attestations: read # read the attestation that deploy.sh verifies
+
+# Manual deploys run one at a time.
+concurrency:
+  group: manual-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy:
     name: manual-deploy
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: production
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing pushes back to git, so the token must not stay in .git/config
 
       - name: Log in to GitHub Container Registry
         env:

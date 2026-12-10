@@ -1,6 +1,7 @@
 # Secure CI/CD pipeline, built only from GitHub-owned pieces:
 # GitHub Actions, official actions/* actions, GitHub Container Registry, GitHub Secrets,
 # the GitHub Advisory Database (npm audit) and GitHub artifact attestations.
+# Actions are pinned to a commit SHA, with their version in a comment, so that a moved tag cannot swap them.
 #
 #   pull request to main: secret-scan, unit-test, dependency-audit -> build-scan-test
 #   push to main:         the same gates -> push + attest the tested image -> deploy-production
@@ -19,14 +20,25 @@ permissions:
 env:
   NODE_VERSION: "24"
 
+# One run at a time per branch: a newer push to a pull request replaces its older run,
+# while runs on main wait for each other so that two deploys never overlap.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   secret-scan:
     name: secret-scan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # full history, so commits of a pull request can be scanned too
+          persist-credentials: false # nothing pushes back to git, so the token must not stay in .git/config
+
+      - name: Prove the scanner itself still catches secrets (self-test)
+        run: bash security/test-gates.sh
 
       - name: Scan tracked files for hardcoded secrets
         if: github.event_name != 'pull_request'
@@ -41,20 +53,27 @@ jobs:
   unit-test:
     name: unit-test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing pushes back to git, so the token must not stay in .git/config
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - run: npm ci
+      - name: Install dependencies without running their install scripts
+        run: npm ci --ignore-scripts
       - run: npm test
 
   dependency-audit:
     name: dependency-audit
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing pushes back to git, so the token must not stay in .git/config
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Fail on HIGH or CRITICAL advisories (GitHub Advisory Database)
@@ -64,6 +83,7 @@ jobs:
     name: build-scan-test
     needs: [secret-scan, unit-test, dependency-audit]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write     # push the image to ghcr.io
@@ -73,7 +93,9 @@ jobs:
       image: ${{ steps.push.outputs.image }}
       digest: ${{ steps.push.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing pushes back to git, so the token must not stay in .git/config
 
       - name: Build image
         run: docker build -t blog-api:ci .
@@ -114,7 +136,7 @@ jobs:
 
       - name: Attest the image (signed build provenance)
         if: github.event_name == 'push'
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.push.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
@@ -126,13 +148,16 @@ jobs:
     if: github.event_name == 'push'
     needs: build-scan-test
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: production
     permissions:
       contents: read
-      packages: read
-      attestations: read
+      packages: read     # pull the tested image from ghcr.io
+      attestations: read # read the attestation that deploy.sh verifies
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # nothing pushes back to git, so the token must not stay in .git/config
 
       - name: Log in to GitHub Container Registry
         env:

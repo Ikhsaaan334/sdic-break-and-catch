@@ -1,0 +1,35 @@
+# Dependabot opens pull requests for outdated dependencies, actions and base images.
+# Those pull requests go through the same gates as any other change.
+#
+# The cooldown in each entry means a release must have been out for a while before it is
+# proposed, so that a malicious release that is pulled from the registry within days never
+# reaches a pull request.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+      semver-patch-days: 7
+      semver-minor-days: 14
+      semver-major-days: 30
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+      semver-patch-days: 7
+      semver-minor-days: 14
+      semver-major-days: 30
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+      semver-patch-days: 7
+      semver-minor-days: 14
+      semver-major-days: 30
