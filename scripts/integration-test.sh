@@ -33,6 +33,12 @@ check "POST /posts with token" 201 \
     -d '{"title":"Hello from CI"}' "$BASE_URL/posts")"
 check "GET /posts/1" 200 "$(status "$BASE_URL/posts/1")"
 check "GET /posts/999" 404 "$(status "$BASE_URL/posts/999")"
+check "POST /posts with invalid JSON" 400 \
+  "$(status -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"title": ' "$BASE_URL/posts")"
+check "POST /posts without a title" 400 \
+  "$(status -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+    -d '{"content":"No title"}' "$BASE_URL/posts")"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures integration test(s) failed"

@@ -28,6 +28,15 @@ function createPost(body, authorization) {
   return fetch(`${baseUrl}/posts`, { method: 'POST', headers, body: JSON.stringify(body) });
 }
 
+// Sends the text as is, for a body that JSON.stringify could never produce.
+function postRawText(body) {
+  return fetch(`${baseUrl}/posts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
+    body,
+  });
+}
+
 test('GET /health answers ok', async () => {
   const res = await fetch(`${baseUrl}/health`);
   assert.equal(res.status, 200);
@@ -87,6 +96,23 @@ test(
 test('POST /posts without a title is rejected', async () => {
   const res = await createPost({ content: 'Missing title' }, `Bearer ${TOKEN}`);
   assert.equal(res.status, 400);
+});
+
+test('POST /posts with a body that is not JSON is rejected with 400', async () => {
+  const before = await (await fetch(`${baseUrl}/posts`)).json();
+  const res = await postRawText('{"title": ');
+  assert.equal(res.status, 400);
+
+  // The refused request created nothing.
+  assert.deepEqual(await (await fetch(`${baseUrl}/posts`)).json(), before);
+});
+
+test('POST /posts with a very long title stores the title exactly as sent', async () => {
+  // About 65,000 characters: long, but under the 100 KB limit for the whole body.
+  const title = 'A very long title. '.repeat(3250).trim();
+  const res = await createPost({ title }, `Bearer ${TOKEN}`);
+  assert.equal(res.status, 201);
+  assert.equal((await res.json()).title, title);
 });
 
 test('the app refuses to start without a token', () => {
