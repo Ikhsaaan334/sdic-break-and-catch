@@ -1,7 +1,8 @@
-# Blog API: Break & Catch starter
+# Blog API: Break & Catch
 
-Starter repository for the Session 12 out-of-class activity of COMP6992031 Software Development
-Operations in Cloud Environment (Securing and Testing CI/CD Pipeline).
+Repository of the group project for the Session 12 out-of-class activity of COMP6992031 Software
+Development Operations in Cloud Environment (Securing and Testing CI/CD Pipeline). It started from
+the course's starter and was hardened step by step; the history shows each step as its own commit.
 
 The app is a tiny Blog API. The pipeline around it uses **GitHub-owned pieces only**: GitHub Actions
 with official `actions/*` actions, GitHub Container Registry (ghcr.io), GitHub Secrets, the GitHub
